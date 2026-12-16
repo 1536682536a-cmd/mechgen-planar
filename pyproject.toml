@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "mechgen-planar"
 version = "0.1.0"
-description = "Search, repair and compare planar four-bar and six-bar linkages"
+description = "Generative design of planar linkages with constraint feedback, learned repair and adaptive search budgets"
 requires-python = ">=3.10"
 readme = "README.md"
 license = {file = "LICENSE"}

@@ -1,96 +1,104 @@
-# MechGen · Planar linkage design
+# MechGen · Generative design of planar linkages
 
-[中文指南](README.zh-CN.md) · [How the algorithms work](docs/methods.md) · [Write a search strategy](examples/custom_search.py)
+[中文介绍](README.zh-CN.md) · [Methods and training](docs/methods.md) · [Example walkthrough](docs/walkthrough.md) · [Custom search policy](examples/custom_search.py)
 
-A four-bar linkage moves its output arm by the requested angle. Both ends of the motion are clear. Halfway through, the connecting rod hits an obstacle. **Which lengths could change to keep the motion and clear the obstacle?**
+MechGen is a Python research framework for **inverse design under kinematic and clearance constraints**. Given a linkage topology, a desired output rotation and an obstacle, the task is to find link lengths that produce the requested motion and keep the links clear of the obstacle throughout the sampled stroke.
 
-MechGen is a small Python research framework for questions like this. Try a four-bar or either of two six-bar layouts, inspect where the motion fails, then compare search strategies with the same geometry checks.
+Several designs may deliver nearly identical output rotations. To tell which ones work, a solver has to reconstruct the motion at many input angles. A failed check can reveal how far the motion missed its target, which link lost clearance and when. **With a limited number of checks, when is it worth using that information to repair a design, and when should the generator start over?**
 
-![Two four-bar layouts at the same input angle. The original rod crosses the disk. The second layout clears it.](docs/fourbar.svg)
+MechGen separates candidate generation, repair and the decision to spend checks on repairs. Researchers can vary one decision at a time while keeping the solver and acceptance criteria fixed. The user chooses the topology. The generator proposes dimensions within it.
 
-## Run the first example
+## How a failed check guides the next design
 
-From the repository root, with Python 3.10 or newer, run
+The diagram follows one proposal under the adaptive policy. Each repair consumes an initial check, just like a fresh proposal. The policy logs failed repairs without starting another round of repairs on them.
 
-```sh
-python -m mechgen demo
+```mermaid
+flowchart LR
+    G["Generate"] --> V["Screen design"]
+    V -->|Pass| D["Dense check"]
+    D -->|Pass| S["Solution"]
+    V -->|Generated design fails| F["Failure report"]
+    F --> R["Predict edits"]
+    F --> A["Allocate checks"]
+    R --> P["Repairs"]
+    A -->|2 or 5| P
+    A -->|0| G
+    P --> V
+    classDef learn fill:#eaf3ff,stroke:#698db9,color:#143962
+    classDef result fill:#dff6ed,stroke:#499881,color:#174c41
+    class G,A,R learn
+    class S result
 ```
 
-The basic example uses only the standard library. To use MechGen from another directory, install it with `python -m pip install .` in a virtual environment.
+### Proposing dimensions
 
-Open `runs/demo/layout.svg` to see the original and revised linkage at the same input angle. The orange disk is the obstacle. The pale ring adds 2 mm of required clearance. The light blue curve traces the tip of the output rocker.
+A graph network represents rigid bodies as nodes and pin joints as edges. It encodes the roles of the frame, input and output links. A conditional variational autoencoder (CVAE) uses the graph representation, requested rotation and obstacle centre to sample different sets of lengths for the same task.
 
-| Quantity | Initial linkage | First passing linkage |
-|---|---:|---:|
-| Moving lengths AB, BC, CD (mm) | 30, 90, 70 | 27, 91, 65 |
-| Net output rotation, target 37° to 38° | 37.52° | 37.06° |
-| Minimum sampled gap | −2.66 mm | 2.34 mm |
+### Learning what to change
 
-In the original layout the first sampled contact occurs at **67.5° of input rotation**. The drawing shows 89.3°, where the original layout reaches its smallest sampled gap. The two numbers describe different events.
+Training starts with verified designs. Perturbing their lengths until they fail gives the repair network a supervised example. The original dimensions supply one possible correction. Other corrections might work just as well.
 
-The default search checks 146 layouts before finding this one. Open `runs/demo/result.json` to inspect each proposal, its parent, the first clearance violation and the final check. Repeating a demo replaces the files in the same output directory. Use `--out` to keep runs separate.
+At search time the network sees the current lengths, angular error, clearance shortfall and closure status. When available, it also sees the affected link and the input angle at which a violation was detected. It predicts a change for each length. The policy tries several step sizes along this direction and fills unused slots with nearby designs if necessary. The solver checks each proposal against all constraints again.
 
-## Change one thing
+### Deciding how many repairs to try
 
-Move the obstacle, or move the pin that connects the extra pair of links on a six-bar mechanism.
+A separate classifier learns from the outcomes of the repair policy itself. For each generated design that fails screening, training tests up to five repairs. The label is positive if any repair passes both screening and dense verification.
 
-```sh
-python -m mechgen demo --obstacle 80 71 --out runs/moved
-python -m mechgen demo --topology six-input --out runs/input
-python -m mechgen demo --topology six-coupler --out runs/coupler
-```
+The adaptive policy uses the score to allow **zero, two or five attempts**, reserving some chances for exploration. The score reflects what this particular repair procedure can achieve within a few tries. A low score leaves open the possibility that a different procedure could fix the design.
 
-The input link AB is driven from 30° to 150°. The target is the change in angle of the output rocker between those endpoints. The four-bar uses CD as its output. On both six-bars the output is GF. Pin E sits on AB in `six-input` and on BC in `six-coupler`.
+## Experiments the framework supports
 
-## Compare two searches
+| Research question | Policies to compare | What to hold fixed |
+|---|---|---|
+| Does the size of a violation help locate a first solution sooner? | `grid` tries small changes first. `feedback` expands neighbours of designs with small violations. | Length grid, reference design and acceptance criteria |
+| Does spending some checks on repairs yield more solutions? | `generate` always samples anew. `always` tries up to five repairs after a failed initial check. | Generator checkpoint, task and initial-check limit |
+| Does selecting which failures to repair help? | `always` uses a fixed allowance. `adaptive` allocates checks by score. | Generator, repair network and total budget |
+
+**Cost to first solution** and **number of distinct solutions within budget** answer different questions. The `demo` command stops at the first solution. The `compare` command keeps going and counts distinct length tuples that pass. Different tuples can produce very similar motions.
+
+The solver screens designs on a grid of 61 input angles. Only those that pass advance to a grid of 1,201 angles. Equal screening budgets can therefore lead to different verification costs. Report dense checks, sampled poses, search time and the stopping reason alongside the solution count. Search time excludes training and model loading. For claims about learned policies, repeat the comparison across seeds and held-out tasks.
+
+## Run a comparison
+
+Use Python 3.10 or newer from the repository root. Both baseline strategies run with the standard library.
 
 ```sh
 python -m mechgen compare --limit 300
+python -m mechgen demo
 ```
 
-`grid` tries the smallest changes in length first. `feedback` looks at the angle error and clearance shortfall of the designs it has already checked, then explores neighbours of the most promising one.
+The first command gives each policy up to 300 initial checks. The second runs `feedback` and saves a diagram and a trial log. The [walkthrough](docs/walkthrough.md) explains how to locate first contact, switch between four-bar and six-bar tasks and reproduce a regression sweep over 40 obstacle positions.
 
-The demo stops at the first solution. The comparison keeps going and counts **distinct passing layouts**. Each method gets up to 300 initial checks. Extra checks cost time, so the table also reports dense checks, sampled poses and elapsed seconds. Add `--seconds 2` to apply a second limit.
-
-On a [40-position obstacle sweep](docs/fourbar-sweep.csv), both methods found a solution at 24 positions. Feedback needed fewer initial checks at 18 of them, more at 5 and the same number at 1. At the remaining 16 positions both methods exhausted the grid. Run `python examples/sweep.py` after installation to repeat the sweep.
-
-## Train the optional models
-
-From the repository root, in a virtual environment, run
+To compare the three learned policies, install the optional dependencies in a virtual environment. Training generates synthetic data locally and runs on CPU.
 
 ```sh
 python -m pip install ".[learn]"
 python -m mechgen train --out runs/model.pt
-python -m mechgen demo --model runs/model.pt --method adaptive --out runs/learned
 python -m mechgen compare --model runs/model.pt --limit 300
+python -m mechgen demo --model runs/model.pt --method adaptive --out runs/learned
 ```
 
-Training runs on CPU and generates its own examples. A graph-conditioned variational autoencoder proposes link lengths. A repair network predicts a change after a failed check. A separate model scores whether that repair is worth trying. The comparison adds three policies so you can isolate each decision.
+In `runs/learned/result.json`, find a failed trial with a non-null `repair_budget` and inspect its `repair_score`. Match the trial's lengths against `proposal.parent` in later records to see which corrections the policy tried and whether they passed. Duplicate proposals are skipped, so the policy may use fewer attempts than it allocated.
 
-| Method | What happens after a generated layout fails the initial check? |
-|---|---|
-| `generate` | Draw another layout. |
-| `always` | Try up to five repairs. |
-| `adaptive` | Allocate zero, two or five attempts using the score and an exploration rule. |
+## Test a new search policy
 
-The models are teaching and research baselines. They train on all three built-in graphs. See [training data, scoring and limitations](docs/methods.md) before interpreting results.
-
-## Use the Python API
+A policy proposes a fresh tuple of lengths and receives the previous trial's report. The [search loop](mechgen/search.py) handles the budget, stopping rules and trial history. The [verifier](mechgen/verify.py) decides feasibility. This lets you replace a policy while retaining the evaluation protocol.
 
 ```python
-from mechgen import SIX_INPUT, Task, search
+from mechgen import SIX_INPUT, Task, feedback, search
 
 task = Task(target=37.5, obstacle=(82, 68))
-run = search(task, SIX_INPUT, limit=500)
+policy = feedback(task, SIX_INPUT)
+run = search(task, SIX_INPUT, policy, limit=300, max_solutions=None)
 print(run.summary())
-for solution in run.solutions:
-    print(solution.proposal.lengths, solution.dense.gap_mm)
 ```
 
-To try your own method, start with [the short random-search example](examples/custom_search.py). To run the tests, use `python -m unittest discover -s tests -v`. The training test runs when PyTorch is installed.
+Replace `policy` with a [custom proposer](examples/custom_search.py) or modify the [generation and repair models](mechgen/learning.py). Install the package with `python -m pip install .` to import it outside the repository. Run `python -m unittest discover -s tests -v` for the test suite. The learning test requires PyTorch.
 
-## Scope
+## Scope of the results
 
-This release covers three planar linkage graphs, fixed assembly branches, line segments and one circular obstacle. A passing result meets the sampled clearance and net rotation criteria. It does not certify continuous clearance, self-collision, loads, or manufacturability. All examples are synthetic.
+The implementation covers one four-bar and two six-bar graphs with fixed assembly branches. All three participate in training. The learned example varies only the target rotation and obstacle centre. These experiments cannot establish transfer to unseen topologies.
+
+Links are planar segments and the obstacle is a single disk. A solution meets the closure, net rotation and clearance requirements at the sampled poses. Contacts can occur between samples. The checks omit link-to-link collisions, solid thickness, loads, strength and manufacturing tolerances. All tasks are synthetic.
 
 [MIT license](LICENSE) · [Contributing](CONTRIBUTING.md)
