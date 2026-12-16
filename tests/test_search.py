@@ -3,6 +3,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from importlib import import_module
 from pathlib import Path
 from unittest.mock import patch
 from xml.etree import ElementTree
@@ -58,7 +59,9 @@ class SearchTests(unittest.TestCase):
         self.assertEqual(len(run.trials), 4)
         with self.assertRaises(ValueError):
             search(Task(), FOUR, seconds=-1)
-        with patch("mechgen.search.perf_counter", side_effect=[0, 0, 0, 0, 2, 2]):
+        # The package also exports a function named search.
+        module = import_module("mechgen.search")
+        with patch.object(module, "perf_counter", side_effect=[0, 0, 0, 0, 2, 2]):
             late = search(Task(obstacle=(82, 78)), FOUR, seconds=1)
         self.assertEqual(late.reason, "time_limit")
         self.assertTrue(late.trials[0].dense.passed)
